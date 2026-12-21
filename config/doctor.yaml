@@ -1,0 +1,24 @@
+# Configuration du cabinet. Le médecin modifie ce fichier sans toucher au code.
+# Le fichier est relu à chaque message : pas de redémarrage nécessaire.
+
+# Numéro WhatsApp du cabinet : les patients lui écrivent, et les ordonnances partent de ce numéro.
+# Valeur : son "Phone number ID" (Meta for Developers > WhatsApp > API Setup), pas le numéro lui-même.
+doctor_phone_number_id: "1568885359632742"   # numéro de test Meta +1 555 653 2747
+
+# Numéro qui reçoit les alertes (expéditeur inconnu, document qui ne correspond pas, etc.). Optionnel.
+# Avec WhatsApp, ce numéro doit avoir écrit au cabinet dans les dernières 24 h pour recevoir les alertes.
+alert_whatsapp: "+33600000000"
+
+# Dossier des ordonnances PDF.
+prescriptions_dir: data/prescriptions
+
+# Un numéro = un patient. "authorized: true" = le médecin autorise l'envoi.
+patients:
+  - id: P01
+    whatsapp: "+33611111111"
+    prescription: ordonnance-P01.pdf
+    authorized: true
+  - id: P02
+    whatsapp: "+33622222222"
+    prescription: ordonnance-P02.pdf
+    authorized: true
