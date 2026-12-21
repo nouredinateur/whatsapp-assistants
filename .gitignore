@@ -11,3 +11,4 @@ config/doctor.local.yaml
 .env.*
 !.env.example
 *.swp
+data/*.bak*
