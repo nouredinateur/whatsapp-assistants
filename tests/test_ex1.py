@@ -213,3 +213,22 @@ def test_clients_do_not_share_quotes(intents, sent):
     ex1.handle(message("SM2", "Je valide le devis 1", sender="33699999999"))
     assert sent[-1]["body"] == "Je ne trouve pas de devis 1."
     assert stock("STD") == 40
+
+
+def test_voice_note_that_cannot_be_transcribed_gets_a_clear_reply(intents, sent, media, monkeypatch):
+    media["media-1"] = b"ogg"
+
+    def boom(audio):
+        raise RuntimeError("model missing")
+    monkeypatch.setattr(stt, "transcribe", boom)
+    ex1.handle(message("SM1", media={"id": "media-1", "mime_type": "audio/ogg; codecs=opus"}))
+    assert sent[-1]["body"] == ex1.VOICE_ERROR_REPLY
+    assert not intents[0] and sent[-1]["to"] == CLIENT
+
+
+def test_voice_note_download_failure_gets_a_clear_reply(intents, sent, monkeypatch):
+    def boom(media_id):
+        raise RuntimeError("Graph API down")
+    monkeypatch.setattr(ex1.whatsapp, "download", boom)
+    ex1.handle(message("SM1", media={"id": "media-1", "mime_type": "audio/ogg"}))
+    assert sent[-1]["body"] == ex1.VOICE_ERROR_REPLY

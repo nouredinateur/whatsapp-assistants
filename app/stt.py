@@ -13,5 +13,6 @@ def _model():
 
 
 def transcribe(audio: bytes) -> str:
-    segments, _ = _model().transcribe(io.BytesIO(audio), language="fr")
+    # vad_filter: no text is invented on silence or noise.
+    segments, _ = _model().transcribe(io.BytesIO(audio), language="fr", vad_filter=True)
     return " ".join(s.text.strip() for s in segments).strip()

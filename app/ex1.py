@@ -21,6 +21,7 @@ CATALOGUE = [
 ]
 MAX_PIECES = 10_000
 HISTORY = 6
+VOICE_ERROR_REPLY = "Je n'ai pas pu écouter votre note vocale. Pouvez-vous l'écrire, ou la renvoyer ?"
 ERROR_REPLY = "Désolé, une erreur technique est survenue. Merci de renvoyer votre message."
 
 # ponytail: in-process lock per client, fine for one instance; use SELECT ... FOR UPDATE when scaled out.
@@ -186,7 +187,11 @@ def _message_text(msg: dict) -> str:
     if msg["text"]:
         return msg["text"]
     if msg["media"] and msg["media"]["mime_type"].startswith("audio/"):
-        return stt.transcribe(whatsapp.download(msg["media"]["id"]))
+        try:
+            return stt.transcribe(whatsapp.download(msg["media"]["id"]))
+        except Exception as exc:
+            log.exception("voice note %s not transcribed", msg["id"])
+            raise Refused(VOICE_ERROR_REPLY) from exc
     return ""
 
 
@@ -223,6 +228,8 @@ def handle(msg: dict) -> None:
             if text:
                 _log(phone, "client", text)
             _log(phone, "assistant", answer)
+        except Refused as refused:  # a reply meant for the client, not a bug
+            answer = str(refused)
         except Exception:
             log.exception("ex1 failed for %s", msg["id"])
             answer = ERROR_REPLY
