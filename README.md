@@ -16,9 +16,10 @@ WhatsApp goes through the **Meta WhatsApp Cloud API** (Graph API). The bot repli
 | Exercise 2: settings for the doctor | `config/doctor.yaml` and `data/prescriptions/` |
 | Webhooks, signature check, Graph API calls | `app/main.py`, `app/whatsapp.py` |
 | Database tables | `app/db.py` |
-| Tests (63) | `tests/` |
+| Tests (82) | `tests/` |
 | Terraform sketch (Google Cloud) | `infra/main.tf` |
 | CI/CD pipeline (GitHub Actions) | [CI/CD](#cicd-github-actions) section below |
+| Reset the demo data (full stock, no quotes) | `python3 scripts/reset_demo.py` |
 | Container image | `Dockerfile` |
 
 ## Architecture
@@ -86,7 +87,7 @@ Prerequisites: Python 3.12, [uv](https://docs.astral.sh/uv/), a Meta developer a
 4. Start a tunnel and the service:
    ```bash
    ngrok http 8000        # or: cloudflared tunnel --url http://localhost:8000
-   uv run uvicorn app.main:app --port 8000 --env-file .env
+   uv run --extra voice uvicorn app.main:app --port 8000 --env-file .env
    ```
 5. In *WhatsApp → Configuration → Webhook*, set the callback URL `https://<tunnel>/ex1/webhook` and the verify token. Then subscribe to the `messages` field. An app has one webhook URL, so set `/ex2/webhook` for the Exercise 2 demo.
    If no message reaches the service, check that your app is subscribed to the WhatsApp Business Account. A test account can be subscribed only to Meta's own webhook viewer:
@@ -107,7 +108,7 @@ Tested on 2026-12-21 (WSL2, Python 3.12.3):
 
 | Command | Result |
 | --- | --- |
-| `uv run pytest -q` | 63 passed |
+| `uv run pytest -q` | 82 passed |
 | 6 real calls to `gemini-3.5-flash` with the brief's messages (7 m² STD; 5 HYD; "je valide le devis deux"; "5 plaques hydrofuges"; "Annuler"; a delivery question) | correct intent for each; the ambiguous request gets a HYD-or-MINI question. One fix: the model said "nous livrons à Casablanca", so the prompt now forbids claims outside the catalogue |
 | `uv run ruff check .` | no issues |
 | `terraform init -backend=false && terraform validate` (in `infra/`, Terraform 1.9 in Docker) | valid |
@@ -115,10 +116,35 @@ Tested on 2026-12-21 (WSL2, Python 3.12.3):
 | `docker build -t whatsapp-assistants .`, then `docker run` with `PORT=8080` | image builds; `/healthz` answers `{"ok":true}`; `faster_whisper` imports |
 | `uv run uvicorn app.main:app --env-file .env`, then a GET with the verify token, and an unsigned POST, on `/ex1/webhook` | the challenge comes back; `403 Forbidden` |
 
+Live WhatsApp tests on 2026-12-21 (Meta test number +1 555 653 2747, a real phone, service behind a cloudflared tunnel):
+
+| Exercise | What was sent | Result |
+| --- | --- | --- |
+| 1 | Voice note, transcribed as "Il me faut sept mètres carrés de plaques standards." | Devis 1: 3 STD plates, 27,60 € |
+| 1 | Voice note, transcribed as "Non. Finalement, 5 plaques hydrophuges, grand format." | Devis 2 replaces devis 1: 5 HYD, 74,00 € (same text as the brief) |
+| 1 | Voice note, transcribed as "Je valide le devine 2" (a transcription error) | Gemini still reads a confirmation of quote 2: "Votre commande est confirmée !"; HYD stock 12 → 7 |
+| 1 | Voice note "Il me faut cinq plaques hydrofuges" | Transcribed by Whisper; the bot asks HYD or MINI |
+| 1 | A 3rd order of 5 HYD with 2 left in stock | "Stock insuffisant … 2 pièces disponibles pour 5 demandées" |
+| 2 | `bilan-P01.pdf` from the P01 number | `ordonnance-P01.pdf` received, doctor alert sent |
+| 2 | `bilan-P01.pdf` again | "déjà été envoyée"; no second file |
+| 2 | `bilan-P02.pdf` from the P01 number | Refused: "ne correspond pas à votre dossier"; doctor alert |
+| 2 | The text "Hi" | "Merci d'envoyer votre résultat d'analyse au format PDF." |
+
+Recording of exercise 1 (74 s, voice notes, quote 1, quote 2 that replaces it, confirmation): [`docs/ex1-demo.mp4`](docs/ex1-demo.mp4).
+
+Screenshots of exercise 2 (the patient number is hidden in the doctor alert):
+
+![Prescription sent, then the duplicate is blocked](docs/ex2/1-prescription-sent-then-duplicate-blocked.png)
+![Wrong patient refused, then a message that is not a PDF](docs/ex2/2-wrong-patient-refused-and-not-a-pdf.png)
+
+Problems found in the live tests, and fixed:
+
+- The Meta test account sent webhooks only to Meta's own viewer app. Fix: subscribe the app (`POST /<WABA_ID>/subscribed_apps`, see the demo steps).
+- One Gemini call timed out (504) on "Je valide le devis 2". Fix: fixed phrases (confirm, cancel) no longer call the model, and a second model answers when the first one fails.
+- `av` 19 breaks `faster-whisper`. Fix: `av` is pinned below 17. Whisper also invented text on silence; the VAD filter is now on.
+
 Not tested yet (proposed steps):
 
-- The live WhatsApp demo with the Meta test number. It needs the Meta, Gemini and tunnel settings above. The Graph API calls are tested against a mock that answers like Meta.
-- Voice notes with the real Whisper model. The tests replace `stt.transcribe`.
 - `terraform plan/apply` and the CI/CD pipeline below. They need a Google Cloud project.
 
 ## CI/CD (GitHub Actions)
