@@ -4,10 +4,14 @@ The model only reads the request. Quantities, prices, stock and quote state stay
 """
 
 import json
+import logging
 import os
+import re
 from dataclasses import dataclass, field
 
+import httpx
 from google import genai
+from google.genai import errors as genai_errors
 from google.genai import types
 
 SYSTEM = """Tu es l'assistant de commande WhatsApp de PIOLET, vendeur de matériaux de construction.
@@ -59,6 +63,9 @@ def _schema(refs: list[str]) -> dict:
     }
 
 
+log = logging.getLogger(__name__)
+
+
 @dataclass
 class Intent:
     action: str
@@ -67,7 +74,22 @@ class Intent:
     reply: str | None = None
 
 
+# Fixed phrases skip the model: the order itself must not depend on an API that can time out.
+CONFIRM = re.compile(r"^\W*(?:je\s+)?(?:valide|confirme)\s+(?:le\s+)?devis\s*(?:n[°o]\s*)?(\d+)\W*$", re.IGNORECASE)
+CANCEL = re.compile(r"^\W*(?:annuler|j'annule|annulation)\W*$", re.IGNORECASE)
+
+
+def quick_intent(message: str) -> Intent | None:
+    if m := CONFIRM.match(message):
+        return Intent("confirm", quote_number=int(m.group(1)))
+    if CANCEL.match(message):
+        return Intent("cancel")
+    return None
+
+
 def parse(message: str, catalogue: list[dict], active_quote: str | None, history: list[tuple[str, str]]) -> Intent:
+    if intent := quick_intent(message):
+        return intent
     cat = "\n".join(f"- {p['ref']} : {p['name']}, {p['surface_m2']} m²" for p in catalogue)
     convo = "\n".join(f"{role}: {text}" for role, text in history) or "(aucun)"
     user = (
@@ -75,21 +97,26 @@ def parse(message: str, catalogue: list[dict], active_quote: str | None, history
         f"Derniers échanges :\n{convo}\n\n"
         f"Nouveau message du client :\n{message}"
     )
-    # The client reads GEMINI_API_KEY. Set GEMINI_MODEL to move to a newer model.
-    # Keep a reference: the SDK closes its HTTP client when the object is collected.
-    # 20 s and 2 attempts at most: past that, the client gets the apology instead of a long silence.
-    client = genai.Client(http_options=types.HttpOptions(
-        timeout=20_000, retry_options=types.HttpRetryOptions(attempts=2)))
-    response = client.models.generate_content(
-        model=os.environ.get("GEMINI_MODEL", "gemini-3.5-flash"),
-        contents=user,
-        config=types.GenerateContentConfig(
-            system_instruction=SYSTEM.format(catalogue=cat),
-            response_mime_type="application/json",
-            response_json_schema=_schema([p["ref"] for p in catalogue]),
-            temperature=0,
-        ),
+    config = types.GenerateContentConfig(
+        system_instruction=SYSTEM.format(catalogue=cat),
+        response_mime_type="application/json",
+        response_json_schema=_schema([p["ref"] for p in catalogue]),
+        temperature=0,
     )
+    # The client reads GEMINI_API_KEY. Keep a reference: the SDK closes its HTTP client when the object
+    # is collected. 20 s per call: past that, the next model is tried, then the client gets the apology.
+    client = genai.Client(http_options=types.HttpOptions(
+        timeout=20_000, retry_options=types.HttpRetryOptions(attempts=1)))
+    models = [os.environ.get("GEMINI_MODEL", "gemini-3.5-flash"),
+              os.environ.get("GEMINI_FALLBACK_MODEL", "gemini-3.5-flash-lite")]
+    for n, model in enumerate(models):
+        try:
+            response = client.models.generate_content(model=model, contents=user, config=config)
+            break
+        except (genai_errors.APIError, httpx.TransportError):  # the SDK passes timeouts and lost connections as is
+            log.warning("Gemini model %s failed", model, exc_info=True)
+            if n == len(models) - 1:
+                raise
     if not response.text:  # blocked by a safety filter, or empty
         return Intent("other")
     data = json.loads(response.text)
